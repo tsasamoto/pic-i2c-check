@@ -89,3 +89,4 @@ void Master_Run(void);
 void Master_CaptureDriverError(uint8_t error, uint8_t state);
 
 #endif
+

@@ -67,4 +67,3 @@ ALLCONFS=default
 #	    echo ".KEEP_STATE:" >>.dep.inc; \
 #	    echo ".KEEP_STATE_FILE:.make.state.\$${CONF}" >>.dep.inc; \
 #	fi
-

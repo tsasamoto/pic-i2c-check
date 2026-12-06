@@ -32,3 +32,4 @@ SCLとSDAは双方の入力電圧に合う同じ電圧へプルアップしま�
 MPLAB Xで `gpio-slave.X` をビルドすると、`dist/default/production` に書き込み用HEXが出力されます。XC8 3.10とPIC18F-Q_DFP 1.31.492で確認しています。
 
 この版はXC8でビルド済みです。実機でSCL／SDAの波形、ACKタイミング、クロックストレッチ、異常後の応答を確認してください。
+

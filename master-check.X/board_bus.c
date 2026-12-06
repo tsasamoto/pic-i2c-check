@@ -100,3 +100,8 @@ RestoreMSSP:
     (void)I2C1_Host.ErrorGet();  // Discard the synthetic error used to reset the driver.
     return(recovered);
 }
+
+
+
+
+
