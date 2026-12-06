@@ -1,0 +1,6 @@
+*.X/build/
+*.X/dist/
+*.X/debug/
+*.X/nbproject/private/
+*.X/nbproject/Makefile-local-*.mk
+*.X/nbproject/Makefile-genesis.properties
