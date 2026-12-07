@@ -51,7 +51,8 @@ typedef enum
     I2C_STATE_NACK,         /**< Nack state*/
     I2C_STATE_ERROR,        /**< Error state*/
     I2C_STATE_STOP,         /**< Stop state*/
-    I2C_STATE_RESET         /**< Reset state*/
+    I2C_STATE_RESET,        /**< Reset state*/
+    I2C_STATE_STOP_WAIT     /**< STOP requested, waiting for completion */
 } i2c_host_event_states_t; 
 
 /**

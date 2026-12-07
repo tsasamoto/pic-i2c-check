@@ -38,6 +38,7 @@
 /* I2C1 event system interfaces */
 static void I2C1_ReadStart(void);
 static void I2C1_WriteStart(void);
+static void I2C1_Start(i2c_host_event_states_t addressState);
 static void I2C1_Close(void);
 static void I2C1_EventHandler(void);
 static void I2C1_ErrorEventHandler(void);
@@ -55,8 +56,6 @@ static inline void I2C1_StopSend(void);
 static inline void I2C1_AckSend(void);
 static inline void I2C1_NackSend(void);
 static bool I2C1_IsNack(void);
-static bool I2C1_IsData(void);
-static bool I2C1_IsAddr(void);
 static bool I2C1_IsRxBufFull(void);
 static inline void I2C1_InterruptsEnable(void);
 static inline void I2C1_InterruptsDisable(void);
@@ -73,6 +72,7 @@ static i2c_host_event_states_t I2C1_EVENT_NACK(void);
 static i2c_host_event_states_t I2C1_EVENT_ERROR(void);
 static i2c_host_event_states_t I2C1_EVENT_STOP(void);
 static i2c_host_event_states_t I2C1_EVENT_RESET(void);
+static i2c_host_event_states_t I2C1_EVENT_STOP_WAIT(void);
 
 /*
   Section: Driver Interface
@@ -96,6 +96,7 @@ const i2c_host_interface_t I2C1_Host = {
 static void (*I2C1_Callback)(void) = NULL;
 volatile i2c_host_event_status_t i2c1Status = {0};
 volatile TxPhase masterTxPhase;
+volatile StopSnapshot masterStop;
 
 typedef i2c_host_event_states_t (*i2c1eventHandler)(void);
 const i2c1eventHandler i2c1_eventTable[] = {
@@ -107,7 +108,8 @@ const i2c1eventHandler i2c1_eventTable[] = {
     I2C1_EVENT_NACK,
     I2C1_EVENT_ERROR,
     I2C1_EVENT_STOP,
-    I2C1_EVENT_RESET
+    I2C1_EVENT_RESET,
+    I2C1_EVENT_STOP_WAIT
 };
 
 /**
@@ -115,16 +117,16 @@ const i2c1eventHandler i2c1_eventTable[] = {
  */
 void I2C1_Initialize(void)
 {
-    /* CKE disabled; SMP Standard Speed;  */
-    SSP1STAT = 0x80;
+    /* CKE disabled; slew-rate control enabled for Fast-mode. */
+    SSP1STAT = 0x00;
     /* SSPM FOSC/4_SSPxADD_I2C; CKP disabled; SSPEN disabled; SSPOV no_overflow; WCOL no_collision;  */
     SSP1CON1 = 0x8;
     /* SEN disabled; RSEN disabled; PEN disabled; RCEN disabled; ACKEN disabled; ACKDT acknowledge; GCEN disabled;  */
     SSP1CON2 = 0x0;
     /* DHEN disabled; AHEN disabled; SBCDE disabled; SDAHT 100ns; BOEN disabled; SCIE disabled; PCIE disabled;  */
     SSP1CON3 = 0x0;
-    /* SSPADD 159;  */
-    SSP1ADD = 0x9F;
+    /* FOSC / (4 * (39 + 1)) = 400 kHz at 64 MHz. */
+    SSP1ADD = 0x27;
     I2C1_InterruptsEnable();
     I2C1_CallbackRegister(I2C1_DefaultCallback);
     SSP1CON1bits.SSPEN = 1;
@@ -233,14 +235,20 @@ void I2C1_ERROR_ISR()
  */
 static void I2C1_ReadStart(void)
 {
-    I2C1_StartSend();
-    i2c1Status.state = I2C_STATE_SEND_RD_ADDR;
+    I2C1_Start(I2C_STATE_SEND_RD_ADDR);
 }
 
 static void I2C1_WriteStart(void)
 {
+    I2C1_Start(I2C_STATE_SEND_WR_ADDR);
+}
+
+static void I2C1_Start(i2c_host_event_states_t addressState)
+{
+    masterTxPhase = TX_NONE;
+    masterStop = (StopSnapshot){0};
+    i2c1Status.state = addressState;
     I2C1_StartSend();
-    i2c1Status.state = I2C_STATE_SEND_WR_ADDR;
 }
 
 static void I2C1_Close(void)
@@ -258,23 +266,21 @@ static void I2C1_Close(void)
 static void I2C1_EventHandler(void)
 {
     I2C1_InterruptClear();
-    if (I2C1_IsAddr() && I2C1_IsNack())
+    if (!i2c1Status.busy)
     {
-        Master_CaptureDriverError(I2C_ERROR_ADDR_NACK, i2c1Status.state);
-        i2c1Status.state = I2C_STATE_NACK;
-        i2c1Status.errorState = I2C_ERROR_ADDR_NACK;
-
-        // Preserve the MAIN firmware address-NACK handling.
-        i2c1Status.state = i2c1_eventTable[i2c1Status.state]();
-        I2C1_BusReset();
         return;
     }
-    else if (I2C1_IsData() && I2C1_IsNack())
+
+    /* ACKSTAT is valid here only after sending an address or data byte. */
+    if (masterTxPhase != TX_NONE && I2C1_IsNack())
     {
-        Master_CaptureDriverError(I2C_ERROR_DATA_NACK, i2c1Status.state);
+        i2c_host_error_t error = masterTxPhase == TX_ADDRESS ?
+                                I2C_ERROR_ADDR_NACK : I2C_ERROR_DATA_NACK;
+        Master_CaptureDriverError(error, i2c1Status.state);
+        i2c1Status.errorState = error;
         i2c1Status.state = I2C_STATE_NACK;
-        i2c1Status.errorState = I2C_ERROR_DATA_NACK;
     }
+    masterTxPhase = TX_NONE;
     i2c1Status.state = i2c1_eventTable[i2c1Status.state]();
 }
 
@@ -390,6 +396,20 @@ static i2c_host_event_states_t I2C1_EVENT_ERROR(void)
 static i2c_host_event_states_t I2C1_EVENT_STOP(void)
 {
     I2C1_StopSend();
+    masterStop.requested = 1U;
+    return I2C_STATE_STOP_WAIT;
+}
+
+static i2c_host_event_states_t I2C1_EVENT_STOP_WAIT(void)
+{
+    masterStop.sspStat = SSP1STAT;
+    masterStop.sspCon2 = SSP1CON2;
+    masterStop.lines = PORTC & 0x18U;
+    if (SSP1CON2bits.PEN || !SSP1STATbits.P)
+    {
+        return I2C_STATE_STOP_WAIT;
+    }
+    masterStop.completed = 1U;
     I2C1_Close();
     return I2C_STATE_IDLE;
 }
@@ -397,6 +417,7 @@ static i2c_host_event_states_t I2C1_EVENT_STOP(void)
 static i2c_host_event_states_t I2C1_EVENT_RESET(void)
 {
     I2C1_BusReset();
+    masterTxPhase = TX_NONE;
     i2c1Status.busy = false;
     return I2C_STATE_IDLE;
 }
@@ -460,16 +481,6 @@ static inline void I2C1_NackSend(void)
 static bool I2C1_IsNack(void)
 {
     return SSP1CON2bits.ACKSTAT;
-}
-
-static bool I2C1_IsData(void)
-{
-    return (SSP1STATbits.D_nA);
-}
-
-static bool I2C1_IsAddr(void)
-{
-    return !(SSP1STATbits.D_nA);
 }
 
 static bool I2C1_IsRxBufFull(void)

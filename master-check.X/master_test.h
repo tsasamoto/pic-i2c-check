@@ -51,6 +51,15 @@ typedef struct
 
 typedef struct
 {
+    uint8_t requested;
+    uint8_t completed;   /* STOP IRQ received with PEN cleared and P set. */
+    uint8_t sspStat;
+    uint8_t sspCon2;
+    uint8_t lines;       /* PORTC bits 3 (SCL) and 4 (SDA). */
+} StopSnapshot;
+
+typedef struct
+{
     uint8_t round;
     uint8_t baseline;
     uint8_t arm;
@@ -63,6 +72,7 @@ typedef struct
     uint8_t retryRead;
     uint8_t pass;
     BusSnapshot faultSnapshot;
+    StopSnapshot faultStop;
     BusSnapshot firstOtherError;
     uint8_t otherResult;
     uint8_t compareIndex;
@@ -84,6 +94,7 @@ extern volatile uint8_t masterRound;
 extern volatile uint8_t masterCase;
 extern volatile uint16_t masterTransfers;
 extern volatile TxPhase masterTxPhase;
+extern volatile StopSnapshot masterStop;
 
 void Master_Run(void);
 void Master_CaptureDriverError(uint8_t error, uint8_t state);

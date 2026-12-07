@@ -41,8 +41,21 @@ void (*INT2_InterruptHandler)(void);
 
 void  INTERRUPT_Initialize (void)
 {
-    // // Disable Interrupt Priority Vectors (16CXXX Compatibility Mode)
-    INTCONbits.IPEN = 0;
+    INTCONbits.GIEH = 0;
+    INTCONbits.GIEL = 0;
+    INTCONbits.IPEN = 1;
+
+    /* Only MSSP1 and its bus-collision interrupt have high priority. */
+    IPR0 = 0;
+    IPR1 = 0;
+    IPR2 = 0;
+    IPR3 = 0;
+    IPR4 = 0;
+    IPR5 = 0;
+    IPR6 = 0;
+    IPR7 = 0;
+    IPR3bits.BCL1IP = 1;
+    IPR3bits.SSP1IP = 1;
 
     // Clear the interrupt flag
     // Set the external interrupt edge detect
@@ -77,27 +90,32 @@ void  INTERRUPT_Initialize (void)
  * @param None.
  * @return None.
  */
-void __interrupt() INTERRUPT_InterruptManager (void)
+void __interrupt(high_priority) INTERRUPT_InterruptManagerHigh (void)
 {
-    // interrupt handler
-    if(INTCONbits.PEIE == 1)
+    if (PIE3bits.BCL1IE && PIR3bits.BCL1IF)
     {
-        if(PIE3bits.BCL1IE == 1 && PIR3bits.BCL1IF == 1)
-        {
-            I2C1_ERROR_ISR();
-        } 
-        else if(PIE3bits.SSP1IE == 1 && PIR3bits.SSP1IF == 1)
-        {
-            I2C1_ISR();
-        } 
-        else
-        {
-            //Unhandled Interrupt
-        }
-    }      
-    else
+        I2C1_ERROR_ISR();
+    }
+    else if (PIE3bits.SSP1IE && PIR3bits.SSP1IF)
     {
-        //Unhandled Interrupt
+        I2C1_ISR();
+    }
+}
+
+void __interrupt(low_priority) INTERRUPT_InterruptManagerLow (void)
+{
+    /* No low-priority source is enabled by default. Timer4 is polled. */
+    if (PIE0bits.INT0IE && PIR0bits.INT0IF)
+    {
+        INT0_ISR();
+    }
+    else if (PIE0bits.INT1IE && PIR0bits.INT1IF)
+    {
+        INT1_ISR();
+    }
+    else if (PIE0bits.INT2IE && PIR0bits.INT2IF)
+    {
+        INT2_ISR();
     }
 }
 

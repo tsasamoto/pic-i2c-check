@@ -37,13 +37,13 @@ bool I2C_RecoverBus(void)
 {
     bool recovered = false;
 
-    uint8_t gie = INTCONbits.GIE;
-    INTCONbits.GIE = 0;
+    uint8_t highEnabled = INTCONbits.GIEH;
+    INTCONbits.GIEH = 0;
     // End the MCC driver's current transaction and clear its busy state.
     I2C1_ERROR_ISR();
     I2C1_Host.Deinitialize();
     PIR3bits.SSP1IF = 0;
-    INTCONbits.GIE = gie;
+    INTCONbits.GIEH = highEnabled;
 
     // Disconnect MSSP outputs while RC3/RC4 are controlled as GPIO.
     RC3PPS = 0;

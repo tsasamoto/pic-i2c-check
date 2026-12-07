@@ -6,6 +6,7 @@
 #define _XTAL_FREQ 64000000UL
 #define SCL_MASK 0x08U
 #define SDA_MASK 0x10U
+#define BUS_MASK (SCL_MASK | SDA_MASK)
 #define SCL_LOW()     (TRISCbits.TRISC3 = 0)
 #define SCL_RELEASE() (TRISCbits.TRISC3 = 1)
 #define SDA_LOW()     (TRISCbits.TRISC4 = 0)
@@ -33,20 +34,25 @@ static void StartDeadline(void)
 
 static void WaitStart(void)
 {
-    uint8_t previous = PORTC;
     for (;;)
     {
-        uint8_t now = PORTC;
-        if ((previous & (SCL_MASK | SDA_MASK)) == (SCL_MASK | SDA_MASK)
-            && (now & (SCL_MASK | SDA_MASK)) == SCL_MASK)
+        while ((PORTC & BUS_MASK) != BUS_MASK)
+        {
+        }
+
+        uint8_t pins;
+        do
+        {
+            pins = PORTC & BUS_MASK;
+        } while (pins == BUS_MASK);
+        if (pins == SCL_MASK)
         {
             return;
         }
-        previous = now;
     }
 }
 
-static BusResult WaitFalling(void)
+static BusResult HoldAfterFalling(void)
 {
     while (PORTCbits.RC3)
     {
@@ -55,33 +61,55 @@ static BusResult WaitFalling(void)
             return BUS_TIMEOUT;
         }
     }
+    /* Take over SCL while the controller is still driving it low. */
+    SCL_LOW();
     return BUS_OK;
 }
 
 static BusResult ReadBit(uint8_t *value)
 {
+    SCL_RELEASE();
     uint8_t sample;
-    do
+    while (!((sample = PORTC) & SCL_MASK))
     {
-        sample = PORTC;
-        if (EXPIRED())
-        {
-            return BUS_TIMEOUT;
-        }
-    } while (!(sample & SCL_MASK));
-
-    uint8_t now;
-    while ((now = PORTC) & SCL_MASK)
-    {
-        if ((now ^ sample) & SDA_MASK)
-        {
-            return (now & SDA_MASK) ? BUS_STOP : BUS_START;
-        }
         if (EXPIRED())
         {
             return BUS_TIMEOUT;
         }
     }
+
+    uint8_t now;
+    if (sample & SDA_MASK)
+    {
+        while ((now = PORTC) & SCL_MASK)
+        {
+            if (!(now & SDA_MASK))
+            {
+                /* Acquire SCL before handing off a repeated START. */
+                return HoldAfterFalling() == BUS_OK ? BUS_START : BUS_TIMEOUT;
+            }
+            if (EXPIRED())
+            {
+                return BUS_TIMEOUT;
+            }
+        }
+    }
+    else
+    {
+        while ((now = PORTC) & SCL_MASK)
+        {
+            if (now & SDA_MASK)
+            {
+                return BUS_STOP;
+            }
+            if (EXPIRED())
+            {
+                return BUS_TIMEOUT;
+            }
+        }
+    }
+    /* Hold before updating the byte, especially before clock 9 (ACK). */
+    SCL_LOW();
     *value = (uint8_t)((*value << 1) | ((sample & SDA_MASK) != 0U));
     return BUS_OK;
 }
@@ -89,7 +117,6 @@ static BusResult ReadBit(uint8_t *value)
 static BusResult ReceiveByte(uint8_t *value)
 {
     *value = 0;
-    SCL_RELEASE();
     for (uint8_t bit = 0; bit < 8U; ++bit)
     {
         BusResult result = ReadBit(value);
@@ -98,12 +125,10 @@ static BusResult ReceiveByte(uint8_t *value)
             return result;
         }
     }
-    /* Master is still holding SCL low after bit 8. Extend that low phase. */
-    SCL_LOW();
     return BUS_OK;
 }
 
-static BusResult DriveClockedBit(bool released, bool holdAfter)
+static BusResult DriveClockedBit(bool released)
 {
     if (released)
     {
@@ -113,6 +138,8 @@ static BusResult DriveClockedBit(bool released, bool holdAfter)
     {
         SDA_LOW();
     }
+    /* Settle SDA before releasing the stretched clock for data or ACK. */
+    __delay_us(1);
     SCL_RELEASE();
     while (!PORTCbits.RC3)
     {
@@ -121,17 +148,12 @@ static BusResult DriveClockedBit(bool released, bool holdAfter)
             return BUS_TIMEOUT;
         }
     }
-    BusResult result = WaitFalling();
-    if (result == BUS_OK && holdAfter)
-    {
-        SCL_LOW();
-    }
-    return result;
+    return HoldAfterFalling();
 }
 
 static BusResult SendAck(bool ack)
 {
-    BusResult result = DriveClockedBit(!ack, ack);
+    BusResult result = DriveClockedBit(!ack);
     SDA_RELEASE();
     return result;
 }
@@ -140,14 +162,14 @@ static BusResult SendByte(uint8_t data)
 {
     for (uint8_t mask = 0x80U; mask != 0U; mask >>= 1)
     {
-        BusResult result = DriveClockedBit((data & mask) != 0U, true);
+        BusResult result = DriveClockedBit((data & mask) != 0U);
         if (result != BUS_OK)
         {
             return result;
         }
     }
     SDA_RELEASE();
-    SCL_RELEASE();
+    __delay_us(1);
 
     uint8_t nack = 0;
     BusResult result = ReadBit(&nack);
@@ -159,7 +181,6 @@ static BusResult SendByte(uint8_t data)
     {
         return BUS_NACK;
     }
-    SCL_LOW();
     return BUS_OK;
 }
 
@@ -303,17 +324,14 @@ void main(void)
     for (;;)
     {
         WaitStart();
-        BusResult result;
-        do
+        StartDeadline();
+        if (HoldAfterFalling() == BUS_OK)
         {
-            StartDeadline();
-            result = WaitFalling();
-            if (result == BUS_OK)
+            while (ServeAddress() == BUS_START)
             {
-                result = ServeAddress();
             }
-            SDA_RELEASE();
-            SCL_RELEASE();
-        } while (result == BUS_START);
+        }
+        SDA_RELEASE();
+        SCL_RELEASE();
     }
 }

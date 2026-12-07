@@ -22,6 +22,7 @@ static volatile BusSnapshot pending;
 static volatile bool monitoring;
 static volatile bool captured;
 static BusSnapshot lastSnapshot;
+static StopSnapshot lastStop;
 static CaseResult result;
 static uint8_t writeBuffer[1U + TEST_DATA_CAPACITY];
 static uint8_t readBuffer[TEST_DATA_CAPACITY];
@@ -48,11 +49,10 @@ void Master_CaptureDriverError(uint8_t error, uint8_t state)
 
 static TransferResult Transfer(TransferKind kind, uint8_t writeLength, uint8_t readLength)
 {
-    /* Give the bus its Standard-mode STOP-to-START idle time. */
+    /* Allow an idle interval between STOP and the next transfer. */
     __delay_us(8);
     captured = false;
     monitoring = true;
-    masterTxPhase = TX_NONE;
     ++masterTransfers;
 
     bool started;
@@ -70,7 +70,8 @@ static TransferResult Transfer(TransferKind kind, uint8_t writeLength, uint8_t r
             break;
     }
     bool idle = started && I2C_WaitForIdle();
-    INTCONbits.GIE = 0;
+    uint8_t highEnabled = INTCONbits.GIEH;
+    INTCONbits.GIEH = 0;
     i2c_host_error_t raw = I2C_ERROR_NONE;
     if (started)
     {
@@ -78,8 +79,19 @@ static TransferResult Transfer(TransferKind kind, uint8_t writeLength, uint8_t r
     }
     Master_CaptureDriverError(raw, (uint8_t)i2c1Status.state);
     lastSnapshot = pending;
+    lastStop = (StopSnapshot){0};
+    if (started)
+    {
+        lastStop = masterStop;
+        if (lastStop.requested && !lastStop.completed)
+        {
+            lastStop.sspStat = SSP1STAT;
+            lastStop.sspCon2 = SSP1CON2;
+            lastStop.lines = PORTC & 0x18U;
+        }
+    }
     monitoring = false;
-    INTCONbits.GIE = 1;
+    INTCONbits.GIEH = highEnabled;
 
     if (!started)
     {
@@ -93,17 +105,13 @@ static TransferResult Transfer(TransferKind kind, uint8_t writeLength, uint8_t r
     {
         return TEST_BUS_COLLISION;
     }
-    if (raw == I2C_ERROR_ADDR_NACK || raw == I2C_ERROR_DATA_NACK)
+    if (raw == I2C_ERROR_ADDR_NACK)
     {
-        if (lastSnapshot.txPhase == TX_DATA)
-        {
-            return TEST_DATA_NACK;
-        }
-        if (lastSnapshot.txPhase == TX_ADDRESS)
-        {
-            return TEST_ADDRESS_NACK;
-        }
-        return raw == I2C_ERROR_DATA_NACK ? TEST_DATA_NACK : TEST_ADDRESS_NACK;
+        return TEST_ADDRESS_NACK;
+    }
+    if (raw == I2C_ERROR_DATA_NACK)
+    {
+        return TEST_DATA_NACK;
     }
     return TEST_OK;
 }
@@ -206,11 +214,14 @@ static bool RunFault(TestCase test, uint8_t seed)
     }
     result.fault = (uint8_t)status;
     result.faultSnapshot = lastSnapshot;
+    result.faultStop = lastStop;
 
-    bool expected = status == TEST_ADDRESS_NACK;
+    /* Require the first STOP, before starting a new transfer or bus recovery. */
+    bool stopComplete = result.faultStop.completed != 0U;
+    bool expected = status == TEST_ADDRESS_NACK && stopComplete;
     if (test == CASE_DATA_NACK)
     {
-        expected = status == TEST_DATA_NACK;
+        expected = status == TEST_DATA_NACK && stopComplete;
         TransferResult check = ReadData(seed, TEST_DATA_CAPACITY, false);
         result.rejectedDataCheck = (uint8_t)check;
         NoteOtherError(check);
@@ -288,9 +299,8 @@ static void RunCase(TestCase test, uint8_t seed)
 void Master_Run(void)
 {
     TMR4_Initialize();
-    INTCONbits.IPEN = 0;
-    INTCONbits.PEIE = 1;
-    INTCONbits.GIE = 1;
+    INTCONbits.GIEL = 1;
+    INTCONbits.GIEH = 1;
     __delay_ms(250);
 
     for (masterRound = 1U; masterRound <= MASTER_TEST_ROUNDS; ++masterRound)
