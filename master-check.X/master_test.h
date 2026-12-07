@@ -88,7 +88,33 @@ typedef struct
     CaseResult firstFailure;
 } CaseLog;
 
+typedef enum
+{
+    STRESS_START_RELEASE, STRESS_START_STOP, STRESS_ADDRESS_PARTIAL,
+    STRESS_ADDRESS_ACK, STRESS_DATA_PARTIAL_STOP, STRESS_DATA_PARTIAL_RELEASE,
+    STRESS_DATA_ACK, STRESS_SCL_SHORT, STRESS_SDA_CLEAR_3, STRESS_SDA_CLEAR_9,
+    STRESS_SDA_STUCK, STRESS_RESTART_CLASH, STRESS_SCL_STUCK,
+    STRESS_READ_EARLY_END, STRESS_READ_RELEASE,
+    STRESS_MIDDLE_NACK, STRESS_LAST_NACK, STRESS_DATA_ACK_TIMEOUT, STRESS_COUNT
+} StressCase;
+
+typedef struct
+{
+    uint8_t round, pass, baseline, arm, injection, fault, check;
+    uint8_t rawError, txPhase, txRemaining, sspStat, sspCon2, lines, timer4Flag, stop;
+    uint8_t initialWrite, initialRead, busClear, clearPulses, secondClear;
+    uint8_t preStartRecovery; /* START/STOP case: 1 attempted, 0 unnecessary. */
+    uint8_t retryWrite, retryRead, compareIndex, expectedByte, actualByte;
+} StressResult;
+
+typedef struct
+{
+    uint8_t passes, failures;
+    StressResult last, firstFailure;
+} StressLog;
+
 extern volatile CaseLog masterLog[CASE_COUNT];
+extern volatile StressLog masterStressLog[STRESS_COUNT];
 extern volatile uint8_t masterDone;
 extern volatile uint8_t masterRound;
 extern volatile uint8_t masterCase;

@@ -190,6 +190,47 @@ static void RecordFault(uint8_t fault)
     ++slaveInjectedCount;
 }
 
+static BusResult HoldSdaAfterStop(uint8_t command)
+{
+    BusResult result = SendAck(true);
+    if (result != BUS_OK) { return result; }
+    uint8_t unused;
+    result = ReceiveByte(&unused);
+    if (result != BUS_STOP) { return result; }
+
+    __delay_us(30);
+    StartDeadline();
+    RecordFault(command);
+    SDA_LOW();
+
+    uint8_t remaining = command == TEST_ARM_SDA_CLEAR_3 ? 3U :
+                        command == TEST_ARM_SDA_CLEAR_9 ? 9U : 0U;
+    if (remaining == 0U)
+    {
+        /* Keep SDA low long enough to reject a full nine-pulse bus clear. */
+        while (!EXPIRED()) { }
+    }
+    while (remaining != 0U && !EXPIRED())
+    {
+        while (PORTCbits.RC3 && !EXPIRED()) { }
+        while (!PORTCbits.RC3 && !EXPIRED()) { }
+        --remaining;
+    }
+    SDA_RELEASE();
+    return BUS_STOP;
+}
+
+static BusResult HoldSclBeforeAck(uint8_t fault)
+{
+    /* ReceiveByte already holds SCL low after the eighth falling edge. */
+    RecordFault(fault);
+    SDA_RELEASE();
+    if (fault == TEST_ARM_SCL_TIMEOUT) { __delay_ms(TEST_SCL_HOLD_MS); }
+    else { __delay_ms(TEST_SCL_STUCK_MS); }
+    SCL_RELEASE();
+    return BUS_TIMEOUT;
+}
+
 static BusResult ServeWrite(uint8_t fault)
 {
     uint8_t command;
@@ -204,12 +245,33 @@ static BusResult ServeWrite(uint8_t fault)
         case TEST_ARM_ADDRESS_NACK:
         case TEST_ARM_DATA_NACK:
         case TEST_ARM_SCL_TIMEOUT:
+        case TEST_ARM_SCL_SHORT:
+        case TEST_ARM_RESTART_CLASH:
+        case TEST_ARM_SCL_STUCK:
+        case TEST_ARM_READ_RELEASE:
+        case TEST_ARM_MIDDLE_NACK:
+        case TEST_ARM_LAST_NACK:
+        case TEST_ARM_DATA_TIMEOUT:
             slaveArmedFault = command;
             return SendAck(true);
+        case TEST_ARM_SDA_CLEAR_3:
+        case TEST_ARM_SDA_CLEAR_9:
+        case TEST_ARM_SDA_STUCK:
+            return HoldSdaAfterStop(command);
         case TEST_SELECT_READ:
             result = SendAck(true);
             if (result == BUS_OK)
             {
+                if (fault == TEST_ARM_RESTART_CLASH)
+                {
+                    RecordFault(fault);
+                    /* Force SDA low while the master attempts its Sr. */
+                    SDA_LOW();
+                    SCL_RELEASE();
+                    __delay_ms(2);
+                    SDA_RELEASE();
+                    return BUS_TIMEOUT;
+                }
                 /* Observe the START/STOP after the command, including Sr. */
                 uint8_t unused;
                 result = ReceiveByte(&unused);
@@ -231,11 +293,17 @@ static BusResult ServeWrite(uint8_t fault)
         {
             return result;
         }
-        if (fault == TEST_ARM_DATA_NACK && index == 0U)
+        if ((fault == TEST_ARM_DATA_NACK && index == 0U) ||
+            (fault == TEST_ARM_MIDDLE_NACK && index == 1U) ||
+            (fault == TEST_ARM_LAST_NACK && index == TEST_DATA_CAPACITY - 1U))
         {
             RecordFault(fault);
             (void)SendAck(false);
             return BUS_NACK;
+        }
+        if (fault == TEST_ARM_DATA_TIMEOUT && index == TEST_DATA_TIMEOUT_INDEX)
+        {
+            return HoldSclBeforeAck(fault);
         }
         slaveData[index] = data;
         result = SendAck(true);
@@ -276,14 +344,14 @@ static BusResult ServeAddress(void)
         (void)SendAck(false);
         return BUS_NACK;
     }
-    if (fault == TEST_ARM_SCL_TIMEOUT)
+    if (fault == TEST_ARM_SCL_TIMEOUT || fault == TEST_ARM_SCL_STUCK)
+    {
+        return HoldSclBeforeAck(fault);
+    }
+    if (fault == TEST_ARM_SCL_SHORT)
     {
         RecordFault(fault);
-        /* ReceiveByte is holding SCL low before the address ACK. */
-        SDA_RELEASE();
-        __delay_ms(TEST_SCL_HOLD_MS);
-        SCL_RELEASE();
-        return BUS_TIMEOUT;
+        __delay_ms(2);
     }
 
     result = SendAck(true);
@@ -296,9 +364,11 @@ static BusResult ServeAddress(void)
         return ServeWrite(fault);
     }
     uint8_t index = 0;
+    bool releaseData = fault == TEST_ARM_READ_RELEASE;
+    if (releaseData) { RecordFault(fault); }
     do
     {
-        result = SendByte(slaveData[index]);
+        result = SendByte(releaseData && index != 0U ? 0xFFU : slaveData[index]);
         index = (uint8_t)((index + 1U) & (TEST_DATA_CAPACITY - 1U));
     } while (result == BUS_OK);
     return result;

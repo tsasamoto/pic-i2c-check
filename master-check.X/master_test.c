@@ -12,6 +12,7 @@
 typedef enum { WRITE, READ, WRITE_READ } TransferKind;
 
 volatile CaseLog masterLog[CASE_COUNT];
+volatile StressLog masterStressLog[STRESS_COUNT];
 volatile uint8_t masterDone;
 volatile uint8_t masterRound;
 volatile uint8_t masterCase;
@@ -24,6 +25,7 @@ static volatile bool captured;
 static BusSnapshot lastSnapshot;
 static StopSnapshot lastStop;
 static CaseResult result;
+static StressResult stress;
 static uint8_t writeBuffer[1U + TEST_DATA_CAPACITY];
 static uint8_t readBuffer[TEST_DATA_CAPACITY];
 
@@ -249,7 +251,7 @@ static bool RunFault(TestCase test, uint8_t seed)
                         result.retryWrite == TEST_OK && result.retryRead == TEST_OK));
 }
 
-static void RunCase(TestCase test, uint8_t seed)
+static void PrepareResult(void)
 {
     result = (CaseResult){0};
     result.round = masterRound;
@@ -264,7 +266,11 @@ static void RunCase(TestCase test, uint8_t seed)
     result.retryRead = TEST_NOT_RUN;
     result.otherResult = TEST_NOT_RUN;
     result.compareIndex = TEST_NOT_RUN;
+}
 
+static void RunCase(TestCase test, uint8_t seed)
+{
+    PrepareResult();
     if (test <= CASE_REPEATED_START)
     {
         uint8_t length = test == CASE_SINGLE_BYTE ? 1U : TEST_DATA_CAPACITY;
@@ -296,6 +302,247 @@ static void RunCase(TestCase test, uint8_t seed)
     }
 }
 
+static void SaveStressFault(TransferResult fault)
+{
+    stress.fault = (uint8_t)fault;
+    stress.rawError = lastSnapshot.rawError;
+    stress.txPhase = lastSnapshot.txPhase;
+    stress.txRemaining = lastSnapshot.txRemaining;
+    stress.sspStat = lastSnapshot.sspStat;
+    stress.sspCon2 = lastSnapshot.sspCon2;
+    stress.lines = lastSnapshot.lines;
+    stress.timer4Flag = lastSnapshot.timer4Flag;
+    stress.stop = lastStop.completed;
+    stress.compareIndex = result.compareIndex;
+    stress.expectedByte = result.expectedByte;
+    stress.actualByte = result.actualByte;
+}
+
+static bool StressRestore(uint8_t seed, bool allowClear)
+{
+    if (CheckWriteRead(seed, TEST_DATA_CAPACITY, false, &stress.initialWrite, &stress.initialRead))
+    {
+        return true;
+    }
+    stress.busClear = I2C_RecoverBus() ? 1U : 0U;
+    stress.clearPulses = masterClearPulses;
+    bool retried = stress.busClear &&
+                   CheckWriteRead(seed, TEST_DATA_CAPACITY, false, &stress.retryWrite, &stress.retryRead);
+    return allowClear && retried;
+}
+
+static TransferResult CheckRetainedData(uint8_t oldSeed, uint8_t newSeed, uint8_t accepted);
+
+static bool StressAbort(StressCase test, uint8_t seed)
+{
+    static const WaveAbort modes[] = {
+        WAVE_START_RELEASE, WAVE_START_STOP, WAVE_ADDRESS_PARTIAL_STOP,
+        WAVE_ADDRESS_ACK_STOP, WAVE_DATA_PARTIAL_STOP, WAVE_DATA_PARTIAL_RELEASE,
+        WAVE_DATA_ACK_STOP
+    };
+    uint8_t recoverySeed = (uint8_t)~seed;
+    stress.injection = I2C_InjectAbort(modes[test], TEST_ADDRESS << 1,
+                                      TEST_WRITE_DATA, Pattern(recoverySeed, 0)) ? 1U : 0U;
+    if (test == STRESS_START_STOP && stress.injection)
+    {
+        /* Give the MSSP time to register the injected STOP before sampling S/P. */
+        __delay_us(8);
+        stress.preStartRecovery = 0U;
+    }
+    stress.sspStat = SSP1STAT;
+    stress.sspCon2 = SSP1CON2;
+    stress.lines = PORTC & 0x18U;
+    bool released = test == STRESS_START_RELEASE || test == STRESS_DATA_PARTIAL_RELEASE;
+    stress.stop = (stress.sspStat & 0x10U) != 0U;
+    if (stress.preStartRecovery == 0U && (stress.sspStat & 0x18U) == 0x08U &&
+        stress.lines == 0x18U && (stress.sspCon2 & 0x1FU) == 0U && !i2c1Status.busy)
+    {
+        /* The wrapper reports busy because S is set, before any Write starts. */
+        stress.preStartRecovery = 1U;
+        bool recovered = I2C_RecoverBus();
+        stress.clearPulses = masterClearPulses;
+        recovered = recovered && !I2C1_Host.IsBusy() &&
+                    (SSP1CON2 & 0x1FU) == 0U && (PORTC & 0x18U) == 0x18U;
+        stress.busClear = recovered ? 1U : 0U;
+        return recovered && CheckWriteRead(recoverySeed, TEST_DATA_CAPACITY, false,
+                                          &stress.initialWrite, &stress.initialRead);
+    }
+    if (!released && stress.injection && stress.stop)
+    {
+        /* Check the injected frame before a normal Write overwrites the RAM. */
+        stress.check = (uint8_t)CheckRetainedData(seed, recoverySeed,
+                                                  test == STRESS_DATA_ACK ? 1U : 0U);
+    }
+    bool restored = StressRestore(recoverySeed, released);
+    return stress.injection && restored && stress.stop == !released &&
+           (released || stress.check == TEST_OK);
+}
+
+static TransferResult CheckRetainedData(uint8_t oldSeed, uint8_t newSeed, uint8_t accepted)
+{
+    TransferResult status = Transfer(READ, 0U, TEST_DATA_CAPACITY);
+    if (status != TEST_OK) { return status; }
+    for (uint8_t index = 0; index < TEST_DATA_CAPACITY; ++index)
+    {
+        uint8_t expected = Pattern(index < accepted ? newSeed : oldSeed, index);
+        if (readBuffer[index] != expected)
+        {
+            stress.compareIndex = index;
+            stress.expectedByte = expected;
+            stress.actualByte = readBuffer[index];
+            return TEST_NO_DATA_MATCH;
+        }
+    }
+    return TEST_OK;
+}
+
+static bool StressStuck(StressCase test, uint8_t seed)
+{
+    bool dataTimeout = test == STRESS_DATA_ACK_TIMEOUT;
+    bool sclStuck = test == STRESS_SCL_STUCK || dataTimeout;
+    uint8_t recoverySeed = (uint8_t)~seed;
+    bool expected;
+    if (sclStuck)
+    {
+        TransferResult fault = WriteData(recoverySeed, TEST_DATA_CAPACITY);
+        SaveStressFault(fault);
+        expected = fault == TEST_TIMEOUT && stress.timer4Flag && !(stress.lines & 0x08U);
+        if (dataTimeout)
+        {
+            expected = expected && !stress.stop && stress.txPhase == TX_DATA &&
+                       stress.txRemaining == TEST_DATA_CAPACITY - TEST_DATA_TIMEOUT_INDEX - 1U;
+        }
+    }
+    else
+    {
+        /* SDA is pulled low after STOP of the arm command. */
+        __delay_us(120);
+        stress.sspStat = SSP1STAT;
+        stress.sspCon2 = SSP1CON2;
+        stress.lines = PORTC & 0x18U;
+        expected = stress.lines == 0x08U;
+    }
+
+    stress.busClear = I2C_RecoverBus() ? 1U : 0U;
+    stress.clearPulses = masterClearPulses;
+    if (test == STRESS_SDA_CLEAR_3 || test == STRESS_SDA_CLEAR_9)
+    {
+        uint8_t pulses = test == STRESS_SDA_CLEAR_3 ? 3U : 9U;
+        expected = expected && stress.busClear && stress.clearPulses == pulses;
+    }
+    else
+    {
+        expected = expected && !stress.busClear && stress.clearPulses == (sclStuck ? 0U : 9U);
+        /* Allow the peer's intentional hold to expire before a second attempt. */
+        __delay_ms(85);
+        stress.secondClear = I2C_RecoverBus() ? 1U : 0U;
+        expected = expected && stress.secondClear;
+    }
+
+    if (dataTimeout && stress.secondClear)
+    {
+        stress.check = (uint8_t)CheckRetainedData(seed, recoverySeed, TEST_DATA_TIMEOUT_INDEX);
+        expected = expected && stress.check == TEST_OK;
+    }
+    bool restored = CheckWriteRead(recoverySeed, TEST_DATA_CAPACITY, false,
+                                   &stress.retryWrite, &stress.retryRead);
+    return expected && restored;
+}
+
+static const uint8_t stressCommands[] = {
+    TEST_ARM_SCL_SHORT, TEST_ARM_SDA_CLEAR_3, TEST_ARM_SDA_CLEAR_9, TEST_ARM_SDA_STUCK,
+    TEST_ARM_RESTART_CLASH, TEST_ARM_SCL_STUCK, 0U, TEST_ARM_READ_RELEASE,
+    TEST_ARM_MIDDLE_NACK, TEST_ARM_LAST_NACK, TEST_ARM_DATA_TIMEOUT
+};
+
+static bool ExerciseStress(StressCase test, uint8_t seed)
+{
+    uint8_t ignoredWrite, ignoredRead;
+    bool baseline = CheckWriteRead(seed, TEST_DATA_CAPACITY, false, &ignoredWrite, &ignoredRead);
+    stress.baseline = baseline ? TEST_OK : result.otherResult;
+    if (!baseline) { return false; }
+    if (test <= STRESS_DATA_ACK) { return StressAbort(test, seed); }
+
+    uint8_t command = stressCommands[test - STRESS_SCL_SHORT];
+    if (command != 0U)
+    {
+        writeBuffer[0] = command;
+        stress.arm = (uint8_t)Transfer(WRITE, 1U, 0U);
+        if (stress.arm != TEST_OK) { return false; }
+    }
+    if ((test >= STRESS_SDA_CLEAR_3 && test <= STRESS_SDA_STUCK) ||
+        test == STRESS_SCL_STUCK || test == STRESS_DATA_ACK_TIMEOUT)
+    {
+        return StressStuck(test, seed);
+    }
+
+    uint8_t recoverySeed = (uint8_t)~seed;
+    TransferResult fault;
+    bool expected;
+    switch (test)
+    {
+        case STRESS_SCL_SHORT:
+            fault = WriteData(recoverySeed, TEST_DATA_CAPACITY);
+            SaveStressFault(fault);
+            stress.check = (uint8_t)ReadData(recoverySeed, TEST_DATA_CAPACITY, false);
+            expected = fault == TEST_OK && stress.stop && stress.check == TEST_OK;
+            break;
+        case STRESS_RESTART_CLASH:
+            writeBuffer[0] = TEST_SELECT_READ;
+            fault = Transfer(WRITE_READ, 1U, TEST_DATA_CAPACITY);
+            SaveStressFault(fault);
+            expected = stress.rawError == I2C_ERROR_BUS_COLLISION;
+            break;
+        case STRESS_READ_EARLY_END:
+            fault = ReadData(seed, 1U, false);
+            SaveStressFault(fault);
+            expected = fault == TEST_OK && stress.stop;
+            break;
+        case STRESS_READ_RELEASE:
+            fault = ReadData(seed, TEST_DATA_CAPACITY, false);
+            SaveStressFault(fault);
+            expected = fault == TEST_NO_DATA_MATCH && stress.stop && readBuffer[0] == Pattern(seed, 0) &&
+                       readBuffer[1] == 0xFFU && readBuffer[2] == 0xFFU && readBuffer[3] == 0xFFU;
+            break;
+        default:
+        {
+            uint8_t accepted = test == STRESS_MIDDLE_NACK ? 1U : TEST_DATA_CAPACITY - 1U;
+            fault = WriteData(recoverySeed, TEST_DATA_CAPACITY);
+            SaveStressFault(fault);
+            stress.check = (uint8_t)CheckRetainedData(seed, recoverySeed, accepted);
+            expected = fault == TEST_DATA_NACK && stress.stop &&
+                       stress.txRemaining == TEST_DATA_CAPACITY - accepted - 1U && stress.check == TEST_OK;
+            break;
+        }
+    }
+    bool restored = StressRestore(recoverySeed, test == STRESS_RESTART_CLASH);
+    return expected && restored;
+}
+
+static void RunStress(StressCase test, uint8_t seed)
+{
+    PrepareResult();
+    stress = (StressResult){0};
+    stress.round = masterRound;
+    stress.baseline = stress.arm = stress.injection = stress.fault = stress.check = TEST_NOT_RUN;
+    stress.initialWrite = stress.initialRead = stress.busClear = stress.clearPulses = TEST_NOT_RUN;
+    stress.secondClear = stress.retryWrite = stress.retryRead = stress.compareIndex = TEST_NOT_RUN;
+    stress.preStartRecovery = TEST_NOT_RUN;
+    stress.pass = ExerciseStress(test, seed);
+    volatile StressLog *log = &masterStressLog[test];
+    log->last = stress;
+    if (stress.pass) { ++log->passes; }
+    else
+    {
+        if (!log->failures) { log->firstFailure = stress; }
+        ++log->failures;
+        if (I2C1_Host.IsBusy() || (PORTC & 0x18U) != 0x18U)
+        {
+            (void)I2C_RecoverBus();
+        }
+    }
+}
+
 void Master_Run(void)
 {
     TMR4_Initialize();
@@ -308,6 +555,11 @@ void Master_Run(void)
         for (masterCase = 0U; masterCase < CASE_COUNT; ++masterCase)
         {
             RunCase((TestCase)masterCase, (uint8_t)(13U * masterRound + masterCase));
+        }
+        for (uint8_t index = 0U; index < STRESS_COUNT; ++index)
+        {
+            masterCase = (uint8_t)(CASE_COUNT + index);
+            RunStress((StressCase)index, (uint8_t)(13U * masterRound + masterCase));
         }
     }
     masterRound = MASTER_TEST_ROUNDS;

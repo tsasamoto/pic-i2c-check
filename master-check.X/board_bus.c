@@ -5,6 +5,31 @@
 #include "mcc_generated_files/i2c_host/mssp1.h"
 #include "board/timer/tmr4.h"
 #include "board_bus.h"
+#include "gpio_wave.h"
+
+volatile uint8_t masterClearPulses;
+
+bool I2C_InjectAbort(WaveAbort mode, uint8_t address, uint8_t command, uint8_t data)
+{
+    if (I2C1_Host.IsBusy() || (PORTC & WAVE_IDLE) != WAVE_IDLE) { return false; }
+
+    /* Keep the MSSP input connected to observe START/STOP. Only take over
+       the pin drivers while emitting the deliberately incomplete transfer. */
+    uint8_t highEnabled = INTCONbits.GIEH;
+    INTCONbits.GIEH = 0;
+    WaveSetup();
+    RC3PPS = 0;
+    RC4PPS = 0;
+    bool injected = WaveInjectAbort(mode, address, command, data);
+    WaveSdaRelease();
+    WaveSclRelease();
+    RC3PPS = 0x0D;
+    RC4PPS = 0x0E;
+    PIR3bits.SSP1IF = 0;
+    PIR3bits.BCL1IF = 0;
+    INTCONbits.GIEH = highEnabled;
+    return injected;
+}
 // Wait for an I2C transaction to finish. Timer4 is configured for about 50 ms.
 bool I2C_WaitForIdle(void)
 {
@@ -36,6 +61,7 @@ bool I2C_WaitForIdle(void)
 bool I2C_RecoverBus(void)
 {
     bool recovered = false;
+    masterClearPulses = 0;
 
     uint8_t highEnabled = INTCONbits.GIEH;
     INTCONbits.GIEH = 0;
@@ -73,7 +99,8 @@ bool I2C_RecoverBus(void)
     {
         IO_RC3_SetDigitalOutput();
         __delay_us(5);
-        IO_RC3_SetDigitalInput();
+        if (!WaveRaiseClock()) { goto RestoreMSSP; }
+        ++masterClearPulses;
         __delay_us(5);
     }
 

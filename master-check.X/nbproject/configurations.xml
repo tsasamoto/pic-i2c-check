@@ -23,6 +23,7 @@
       </logicalFolder>
       <itemPath>master_test.h</itemPath>
       <itemPath>board_bus.h</itemPath>
+      <itemPath>gpio_wave.h</itemPath>
       <itemPath>test_protocol.h</itemPath>
       <itemPath>board/timer/tmr4.h</itemPath>
       <itemPath>board/timer/timer_interface.h</itemPath>
