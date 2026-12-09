@@ -9,7 +9,7 @@
 #include "master_test.h"
 #include "test_protocol.h"
 
-typedef enum { WRITE, READ, WRITE_READ } TransferKind;
+typedef enum { WRITE, READ, WRITE_READ, WRITE_ARM_SDA } TransferKind;
 
 volatile TestCounts masterLog[CASE_COUNT];
 volatile TestCounts masterStressLog[STRESS_COUNT];
@@ -62,6 +62,7 @@ static TransferResult Transfer(TransferKind kind, uint8_t writeLength, uint8_t r
     bool started;
     switch (kind)
     {
+        case WRITE_ARM_SDA:
         case WRITE:
             started = I2C1_Host.Write(TEST_ADDRESS, writeBuffer, writeLength);
             break;
@@ -73,7 +74,7 @@ static TransferResult Transfer(TransferKind kind, uint8_t writeLength, uint8_t r
                                         readBuffer, readLength);
             break;
     }
-    bool idle = started && I2C_WaitForIdle();
+    bool completed = started && I2C_WaitForTransferEnd(kind != WRITE_ARM_SDA);
     uint8_t highEnabled = INTCONbits.GIEH;
     INTCONbits.GIEH = 0;
     i2c_host_error_t raw = I2C_ERROR_NONE;
@@ -101,7 +102,7 @@ static TransferResult Transfer(TransferKind kind, uint8_t writeLength, uint8_t r
     {
         return TEST_NOT_STARTED;
     }
-    if (!idle)
+    if (!completed)
     {
         return TEST_TIMEOUT;
     }
@@ -116,6 +117,10 @@ static TransferResult Transfer(TransferKind kind, uint8_t writeLength, uint8_t r
     if (raw == I2C_ERROR_DATA_NACK)
     {
         return TEST_DATA_NACK;
+    }
+    if (kind == WRITE_ARM_SDA && !lastStop.completed)
+    {
+        return TEST_TIMEOUT;
     }
     return TEST_OK;
 }
@@ -476,8 +481,13 @@ static bool ExerciseStress(StressCase test, uint8_t seed)
     if (command != 0U)
     {
         writeBuffer[0] = command;
-        stress.arm = (uint8_t)Transfer(WRITE, 1U, 0U);
-        if (stress.arm != TEST_OK) { return false; }
+        TransferKind kind = test >= STRESS_SDA_CLEAR_3 && test <= STRESS_SDA_STUCK ? WRITE_ARM_SDA : WRITE;
+        stress.arm = (uint8_t)Transfer(kind, 1U, 0U);
+        if (stress.arm != TEST_OK)
+        {
+            SaveStressFault((TransferResult)stress.arm);
+            return false;
+        }
     }
     if ((test >= STRESS_SDA_CLEAR_3 && test <= STRESS_SDA_STUCK) ||
         test == STRESS_SCL_STUCK || test == STRESS_DATA_ACK_TIMEOUT)

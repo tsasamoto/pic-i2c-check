@@ -11,7 +11,7 @@ typedef enum
     WAVE_DATA_ACK_STOP
 } WaveAbort;
 
-bool I2C_WaitForIdle(void);
+bool I2C_WaitForTransferEnd(bool waitForBusIdle);
 bool I2C_RecoverBus(void);
 bool I2C_InjectAbort(WaveAbort mode, uint8_t address, uint8_t command, uint8_t data);
 extern volatile uint8_t masterClearPulses;

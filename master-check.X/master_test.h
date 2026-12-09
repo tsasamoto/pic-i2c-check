@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-#define MASTER_TEST_ROUNDS 300U
+#define MASTER_TEST_ROUNDS 20000U
 #define MASTER_FAILURE_LIMIT 10U
 
 typedef enum

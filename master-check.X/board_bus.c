@@ -7,6 +7,7 @@
 #include "board_bus.h"
 #include "gpio_wave.h"
 
+extern volatile i2c_host_event_status_t i2c1Status;
 volatile uint8_t masterClearPulses;
 
 bool I2C_InjectAbort(WaveAbort mode, uint8_t address, uint8_t command, uint8_t data)
@@ -31,19 +32,17 @@ bool I2C_InjectAbort(WaveAbort mode, uint8_t address, uint8_t command, uint8_t d
     return injected;
 }
 // Wait for an I2C transaction to finish. Timer4 is configured for about 50 ms.
-bool I2C_WaitForIdle(void)
+bool I2C_WaitForTransferEnd(bool waitForBusIdle)
 {
     TMR4_Stop();
     TMR4_Write(0);
     PIR4bits.TMR4IF = 0;
     TMR4_Start();
 
-    /* The MCC software state can become idle while a client still holds the
-       physical bus low. Wait until both the driver and the bus are idle. */
-    while ((I2C1_Host.IsBusy() == true) ||
-            ((SSP1CON2 & 0x1FU) != 0U) ||
-            (IO_RC3_GetValue() == 0) ||
-            (IO_RC4_GetValue() == 0))
+    /* The armed SDA fault can pull SDA low and set S after STOP. */
+    while (i2c1Status.busy ||
+           (waitForBusIdle && (I2C1_Host.IsBusy() || (SSP1CON2 & 0x1FU) != 0U ||
+                              IO_RC3_GetValue() == 0 || IO_RC4_GetValue() == 0)))
     {
         if (PIR4bits.TMR4IF != 0)
         {
