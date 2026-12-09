@@ -11,12 +11,14 @@
 
 typedef enum { WRITE, READ, WRITE_READ } TransferKind;
 
-volatile CaseLog masterLog[CASE_COUNT];
-volatile StressLog masterStressLog[STRESS_COUNT];
+volatile TestCounts masterLog[CASE_COUNT];
+volatile TestCounts masterStressLog[STRESS_COUNT];
+volatile FailureRecord masterNgLog[MASTER_FAILURE_LIMIT];
+volatile uint8_t masterNgCount;
 volatile uint8_t masterDone;
-volatile uint8_t masterRound;
+volatile uint16_t masterRound;
 volatile uint8_t masterCase;
-volatile uint16_t masterTransfers;
+volatile uint32_t masterTransfers;
 
 extern volatile i2c_host_event_status_t i2c1Status;
 static volatile BusSnapshot pending;
@@ -281,18 +283,16 @@ static void RunCase(TestCase test, uint8_t seed)
     {
         result.pass = RunFault(test, seed);
     }
-    volatile CaseLog *log = &masterLog[test];
-    log->last = result;
+    volatile TestCounts *log = &masterLog[test];
     if (result.pass)
     {
         ++log->passes;
     }
     else
     {
-        if (log->failures == 0U)
-        {
-            log->firstFailure = result;
-        }
+        masterNgLog[masterNgCount].test = masterCase;
+        masterNgLog[masterNgCount].detail.basic = result;
+        ++masterNgCount;
         ++log->failures;
         /* Restore a clean starting state for the next independent case. */
         if (I2C1_Host.IsBusy() || (PORTC & 0x18U) != 0x18U)
@@ -529,12 +529,13 @@ static void RunStress(StressCase test, uint8_t seed)
     stress.secondClear = stress.retryWrite = stress.retryRead = stress.compareIndex = TEST_NOT_RUN;
     stress.preStartRecovery = TEST_NOT_RUN;
     stress.pass = ExerciseStress(test, seed);
-    volatile StressLog *log = &masterStressLog[test];
-    log->last = stress;
+    volatile TestCounts *log = &masterStressLog[test];
     if (stress.pass) { ++log->passes; }
     else
     {
-        if (!log->failures) { log->firstFailure = stress; }
+        masterNgLog[masterNgCount].test = masterCase;
+        masterNgLog[masterNgCount].detail.stress = stress;
+        ++masterNgCount;
         ++log->failures;
         if (I2C1_Host.IsBusy() || (PORTC & 0x18U) != 0x18U)
         {
@@ -546,23 +547,37 @@ static void RunStress(StressCase test, uint8_t seed)
 void Master_Run(void)
 {
     TMR4_Initialize();
+    /* Fosc/4 = 16 MHz. 1:2048 prescaler, 244 counts, 1:16 postscaler = 499.712 ms. */
+    T0CON0 = 0x0FU;
+    T0CON1 = 0x4BU;
+    TMR0H = 243U;
+    TMR0L = 0;
+    PIR0bits.TMR0IF = 0;
+    IPR0bits.TMR0IP = 0;
+    PIE0bits.TMR0IE = 1;
+    T0CON0bits.T0EN = 1;
     INTCONbits.GIEL = 1;
     INTCONbits.GIEH = 1;
     __delay_ms(250);
 
-    for (masterRound = 1U; masterRound <= MASTER_TEST_ROUNDS; ++masterRound)
+    for (masterRound = 1U; ; ++masterRound)
     {
-        for (masterCase = 0U; masterCase < CASE_COUNT; ++masterCase)
+        for (masterCase = 0U; masterCase < CASE_COUNT && masterNgCount < MASTER_FAILURE_LIMIT; ++masterCase)
         {
             RunCase((TestCase)masterCase, (uint8_t)(13U * masterRound + masterCase));
         }
-        for (uint8_t index = 0U; index < STRESS_COUNT; ++index)
+        for (uint8_t index = 0U; index < STRESS_COUNT && masterNgCount < MASTER_FAILURE_LIMIT; ++index)
         {
             masterCase = (uint8_t)(CASE_COUNT + index);
             RunStress((StressCase)index, (uint8_t)(13U * masterRound + masterCase));
         }
+        if (masterNgCount == MASTER_FAILURE_LIMIT || masterRound == MASTER_TEST_ROUNDS)
+        {
+            break;
+        }
     }
-    masterRound = MASTER_TEST_ROUNDS;
+    PIE0bits.TMR0IE = 0;
+    T0CON0bits.T0EN = 0;
     masterDone = 1U;
     for (;;)
     {

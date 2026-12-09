@@ -102,10 +102,20 @@ void __interrupt(high_priority) INTERRUPT_InterruptManagerHigh (void)
     }
 }
 
+volatile uint32_t masterTimer0Interrupts;
+volatile uint8_t masterTimer0Work;
+
 void __interrupt(low_priority) INTERRUPT_InterruptManagerLow (void)
 {
-    /* No low-priority source is enabled by default. Timer4 is polled. */
-    if (PIE0bits.INT0IE && PIR0bits.INT0IF)
+    if (PIE0bits.TMR0IE && PIR0bits.TMR0IF)
+    {
+        PIR0bits.TMR0IF = 0;
+        ++masterTimer0Interrupts;
+        for (masterTimer0Work = 250U; masterTimer0Work != 0U; --masterTimer0Work)
+        {
+        }
+    }
+    else if (PIE0bits.INT0IE && PIR0bits.INT0IF)
     {
         INT0_ISR();
     }

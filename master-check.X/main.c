@@ -34,11 +34,16 @@
 */
 #include "mcc_generated_files/system/system.h"
 
+#include <xc.h>
 #include "master_test.h"
 
 int main(void)
 {
     SYSTEM_Initialize();
+    /* MCC leaves all GPIOs as inputs. Keep I2C on external pull-ups. */
+    ANSELA = ANSELB = ANSELC = 0;
+    WPUA = WPUB = 0xFFU;
+    WPUC = 0xE7U;
     Master_Run();
     return 0;
 }

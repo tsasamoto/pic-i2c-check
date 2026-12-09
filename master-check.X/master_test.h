@@ -3,7 +3,8 @@
 
 #include <stdint.h>
 
-#define MASTER_TEST_ROUNDS 16U
+#define MASTER_TEST_ROUNDS 100U
+#define MASTER_FAILURE_LIMIT 10U
 
 typedef enum
 {
@@ -60,7 +61,7 @@ typedef struct
 
 typedef struct
 {
-    uint8_t round;
+    uint16_t round;
     uint8_t baseline;
     uint8_t arm;
     uint8_t fault;
@@ -82,11 +83,9 @@ typedef struct
 
 typedef struct
 {
-    uint8_t passes;
-    uint8_t failures;
-    CaseResult last;
-    CaseResult firstFailure;
-} CaseLog;
+    uint16_t passes;
+    uint16_t failures;
+} TestCounts;
 
 typedef enum
 {
@@ -100,7 +99,8 @@ typedef enum
 
 typedef struct
 {
-    uint8_t round, pass, baseline, arm, injection, fault, check;
+    uint16_t round;
+    uint8_t pass, baseline, arm, injection, fault, check;
     uint8_t rawError, txPhase, txRemaining, sspStat, sspCon2, lines, timer4Flag, stop;
     uint8_t initialWrite, initialRead, busClear, clearPulses, secondClear;
     uint8_t preStartRecovery; /* START/STOP case: 1 attempted, 0 unnecessary. */
@@ -109,16 +109,22 @@ typedef struct
 
 typedef struct
 {
-    uint8_t passes, failures;
-    StressResult last, firstFailure;
-} StressLog;
+    uint8_t test; /* 0..6: basic, 7..24: stress index + CASE_COUNT. */
+    union
+    {
+        CaseResult basic;
+        StressResult stress;
+    } detail;
+} FailureRecord;
 
-extern volatile CaseLog masterLog[CASE_COUNT];
-extern volatile StressLog masterStressLog[STRESS_COUNT];
+extern volatile TestCounts masterLog[CASE_COUNT];
+extern volatile TestCounts masterStressLog[STRESS_COUNT];
+extern volatile FailureRecord masterNgLog[MASTER_FAILURE_LIMIT];
+extern volatile uint8_t masterNgCount;
 extern volatile uint8_t masterDone;
-extern volatile uint8_t masterRound;
+extern volatile uint16_t masterRound;
 extern volatile uint8_t masterCase;
-extern volatile uint16_t masterTransfers;
+extern volatile uint32_t masterTransfers;
 extern volatile TxPhase masterTxPhase;
 extern volatile StopSnapshot masterStop;
 
