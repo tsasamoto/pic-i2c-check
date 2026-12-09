@@ -22,6 +22,8 @@ typedef enum
 volatile uint8_t slaveArmedFault;
 volatile uint8_t slaveLastFault;
 volatile uint8_t slaveData[TEST_DATA_CAPACITY];
+static uint8_t echoData[TEST_ECHO_15_LENGTH];
+static uint8_t echoLength;
 volatile uint16_t slaveInjectedCount;
 
 static void StartDeadline(void)
@@ -240,6 +242,30 @@ static BusResult ServeWrite(uint8_t fault)
         return result;
     }
 
+    echoLength = 0U;
+    if (command == TEST_WRITE_ECHO_8 || command == TEST_WRITE_ECHO_15)
+    {
+        uint8_t length = command == TEST_WRITE_ECHO_8 ? TEST_ECHO_8_LENGTH : TEST_ECHO_15_LENGTH;
+        result = SendAck(true);
+        for (uint8_t index = 0; index < length && result == BUS_OK; ++index)
+        {
+            result = ReceiveByte(&echoData[index]);
+            if (result == BUS_OK) { result = SendAck(true); }
+        }
+        if (result == BUS_OK)
+        {
+            uint8_t extra;
+            result = ReceiveByte(&extra);
+            if (result == BUS_STOP) { echoLength = length; }
+            if (result == BUS_OK)
+            {
+                (void)SendAck(false);
+                return BUS_NACK;
+            }
+        }
+        return result;
+    }
+
     switch (command)
     {
         case TEST_ARM_ADDRESS_NACK:
@@ -362,6 +388,17 @@ static BusResult ServeAddress(void)
     if (!(address & 1U))
     {
         return ServeWrite(fault);
+    }
+    if (echoLength != 0U)
+    {
+        uint8_t length = echoLength;
+        echoLength = 0U;
+        for (uint8_t index = 0; index < length && result == BUS_OK; ++index)
+        {
+            result = SendByte(echoData[index]);
+        }
+        while (result == BUS_OK) { result = SendByte(0xFFU); }
+        return result;
     }
     uint8_t index = 0;
     bool releaseData = fault == TEST_ARM_READ_RELEASE;

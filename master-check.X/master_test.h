@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-#define MASTER_TEST_ROUNDS 100U
+#define MASTER_TEST_ROUNDS 300U
 #define MASTER_FAILURE_LIMIT 10U
 
 typedef enum
@@ -94,7 +94,8 @@ typedef enum
     STRESS_DATA_ACK, STRESS_SCL_SHORT, STRESS_SDA_CLEAR_3, STRESS_SDA_CLEAR_9,
     STRESS_SDA_STUCK, STRESS_RESTART_CLASH, STRESS_SCL_STUCK,
     STRESS_READ_EARLY_END, STRESS_READ_RELEASE,
-    STRESS_MIDDLE_NACK, STRESS_LAST_NACK, STRESS_DATA_ACK_TIMEOUT, STRESS_COUNT
+    STRESS_MIDDLE_NACK, STRESS_LAST_NACK, STRESS_DATA_ACK_TIMEOUT,
+    STRESS_ECHO_8, STRESS_ECHO_15, STRESS_COUNT
 } StressCase;
 
 typedef struct
@@ -109,7 +110,7 @@ typedef struct
 
 typedef struct
 {
-    uint8_t test; /* 0..6: basic, 7..24: stress index + CASE_COUNT. */
+    uint8_t test; /* 0..6: basic, 7..26: stress index + CASE_COUNT. */
     union
     {
         CaseResult basic;
@@ -122,7 +123,7 @@ extern volatile TestCounts masterStressLog[STRESS_COUNT];
 extern volatile FailureRecord masterNgLog[MASTER_FAILURE_LIMIT];
 extern volatile uint8_t masterNgCount;
 extern volatile uint8_t masterDone;
-extern volatile uint16_t masterRound;
+extern volatile uint32_t masterRound;
 extern volatile uint8_t masterCase;
 extern volatile uint32_t masterTransfers;
 extern volatile TxPhase masterTxPhase;

@@ -16,7 +16,7 @@ volatile TestCounts masterStressLog[STRESS_COUNT];
 volatile FailureRecord masterNgLog[MASTER_FAILURE_LIMIT];
 volatile uint8_t masterNgCount;
 volatile uint8_t masterDone;
-volatile uint16_t masterRound;
+volatile uint32_t masterRound;
 volatile uint8_t masterCase;
 volatile uint32_t masterTransfers;
 
@@ -28,8 +28,8 @@ static BusSnapshot lastSnapshot;
 static StopSnapshot lastStop;
 static CaseResult result;
 static StressResult stress;
-static uint8_t writeBuffer[1U + TEST_DATA_CAPACITY];
-static uint8_t readBuffer[TEST_DATA_CAPACITY];
+static uint8_t writeBuffer[1U + TEST_ECHO_15_LENGTH];
+static uint8_t readBuffer[TEST_ECHO_15_LENGTH];
 
 void Master_CaptureDriverError(uint8_t error, uint8_t state)
 {
@@ -136,7 +136,8 @@ static uint8_t Pattern(uint8_t seed, uint8_t index)
 
 static TransferResult WriteData(uint8_t seed, uint8_t length)
 {
-    writeBuffer[0] = TEST_WRITE_DATA;
+    writeBuffer[0] = length == TEST_ECHO_8_LENGTH ? TEST_WRITE_ECHO_8 :
+                     length == TEST_ECHO_15_LENGTH ? TEST_WRITE_ECHO_15 : TEST_WRITE_DATA;
     for (uint8_t index = 0; index < length; ++index)
     {
         writeBuffer[index + 1U] = Pattern(seed, index);
@@ -457,6 +458,14 @@ static const uint8_t stressCommands[] = {
 
 static bool ExerciseStress(StressCase test, uint8_t seed)
 {
+    if (test == STRESS_ECHO_8 || test == STRESS_ECHO_15)
+    {
+        uint8_t length = test == STRESS_ECHO_8 ? TEST_ECHO_8_LENGTH : TEST_ECHO_15_LENGTH;
+        bool passed = CheckWriteRead(seed, length, false, &stress.initialWrite, &stress.initialRead);
+        if (!passed) { SaveStressFault((TransferResult)result.otherResult); }
+        return passed;
+    }
+
     uint8_t ignoredWrite, ignoredRead;
     bool baseline = CheckWriteRead(seed, TEST_DATA_CAPACITY, false, &ignoredWrite, &ignoredRead);
     stress.baseline = baseline ? TEST_OK : result.otherResult;

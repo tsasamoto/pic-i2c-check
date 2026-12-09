@@ -38,6 +38,10 @@ SCLとSDAは双方の入力電圧に合う同じ電圧へプルアップしま�
 
 `slaveArmedFault`、`slaveLastFault`、`slaveInjectedCount` は試験相手側のデバッグ用変数です。評価対象側のRAMログはマスター試験ファームウェアに実装します。
 
+## エコーバック
+
+0x12に続けて8バイト、または0x13に続けて15バイトをWriteしてSTOPを出す。次のReadで、書き込んだデータを同じ順番で返す。両デバイス版で使用できる。
+
 ## ビルド
 
 MPLAB Xで `gpio-slave.X` をビルドすると、`dist/default/production` に書き込み用HEXが出力されます。XC8 3.10とPIC18F-Q_DFP 1.31.492で確認しています。

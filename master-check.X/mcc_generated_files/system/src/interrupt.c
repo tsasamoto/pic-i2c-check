@@ -103,7 +103,7 @@ void __interrupt(high_priority) INTERRUPT_InterruptManagerHigh (void)
 }
 
 volatile uint32_t masterTimer0Interrupts;
-volatile uint8_t masterTimer0Work;
+volatile uint32_t masterTimer0Work;
 
 void __interrupt(low_priority) INTERRUPT_InterruptManagerLow (void)
 {
@@ -111,7 +111,7 @@ void __interrupt(low_priority) INTERRUPT_InterruptManagerLow (void)
     {
         PIR0bits.TMR0IF = 0;
         ++masterTimer0Interrupts;
-        for (masterTimer0Work = 250U; masterTimer0Work != 0U; --masterTimer0Work)
+        for (masterTimer0Work = 500U; masterTimer0Work != 0U; --masterTimer0Work)
         {
         }
     }

@@ -18,6 +18,10 @@
 #define TEST_ARM_LAST_NACK       0xECU
 #define TEST_ARM_DATA_TIMEOUT    0xEDU
 #define TEST_DATA_TIMEOUT_INDEX  1U
+#define TEST_WRITE_ECHO_8        0x12U
+#define TEST_WRITE_ECHO_15       0x13U
+#define TEST_ECHO_8_LENGTH       8U
+#define TEST_ECHO_15_LENGTH      15U
 #define TEST_DATA_CAPACITY       4U
 #define TEST_SCL_HOLD_MS         80U
 #define TEST_SCL_STUCK_MS        120U
